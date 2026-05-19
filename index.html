@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Journal Viewer</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+        .controls { display: flex; flex-direction: column; gap: 15px; margin-bottom: 20px; max-width: 320px; }
+        .row { display: flex; gap: 10px; align-items: center; }
+        input, button { padding: 6px 12px; font-size: 1rem; }
+        #status { font-weight: bold; }
+        .success { color: #2e7d32; }
+        .error { color: #d32f2f; }
+        .entry { border: 1px solid #ddd; padding: 15px; margin-top: 20px; border-radius: 5px; background: #fafafa; }
+        .entry-title { margin-top: 0; font-size: 1.1em; color: #333; }
+        .entry-content { white-space: pre-wrap; word-wrap: break-word; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <h1>Journal Viewer</h1>
+    
+    <div class="controls">
+        <div class="row">
+            <input type="date" id="dateInput">
+        </div>
+        <div class="row">
+            <span id="status"></span>
+        </div>
+        <div class="row hidden" id="cryptoRow">
+            <input type="password" id="pwInput" placeholder="Password">
+            <button id="decryptBtn">Decrypt</button>
+        </div>
+    </div>
+
+    <div id="outputArea"></div>
+
+    <script>
+        const dateInput = document.getElementById('dateInput');
+        const status = document.getElementById('status');
+        const cryptoRow = document.getElementById('cryptoRow');
+        const pwInput = document.getElementById('pwInput');
+        const decryptBtn = document.getElementById('decryptBtn');
+        const outputArea = document.getElementById('outputArea');
+
+        let currentEntryData = null;
+        let cachedPassword = "";
+
+        // Convert base64 string to Uint8Array
+        function base64ToArrayBuffer(base64) {
+            const binaryString = window.atob(base64);
+            const bytes = new Uint8Array(binaryString.length);
+            for (let i = 0; i < binaryString.length; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes;
+        }
+
+        // Derive cryptographic key using PBKDF2
+        async function deriveKey(password, salt) {
+            const enc = new TextEncoder();
+            const keyMaterial = await crypto.subtle.importKey(
+                "raw",
+                enc.encode(password),
+                { name: "PBKDF2" },
+                false,
+                ["deriveKey"]
+            );
+            return crypto.subtle.deriveKey(
+                {
+                    name: "PBKDF2",
+                    salt: salt,
+                    iterations: 1000000,
+                    hash: "SHA-256"
+                },
+                keyMaterial,
+                { name: "AES-GCM", length: 256 },
+                false,
+                ["decrypt"]
+            );
+        }
+
+        // Check if the JSON file for the selected date exists via HTTP fetch
+        async function checkEntry() {
+            const date = dateInput.value;
+            if (!date) return;
+
+            status.textContent = "Checking...";
+            status.className = "";
+            cryptoRow.classList.add('hidden');
+            outputArea.innerHTML = '';
+
+            try {
+                const response = await fetch(`${date}.json`);
+                if (response.ok) {
+                    status.textContent = "Entry found for this date.";
+                    status.className = "success";
+                    cryptoRow.classList.remove('hidden');
+                    currentEntryData = await response.json();
+                    
+                    // Auto-decrypt if valid password is already cached
+                    if (cachedPassword) {
+                        pwInput.value = cachedPassword;
+                        handleDecryption();
+                    } else {
+                        pwInput.value = '';
+                        pwInput.focus();
+                    }
+                } else {
+                    status.textContent = "No entry found for this date.";
+                    status.className = "error";
+                    currentEntryData = null;
+                }
+            } catch (e) {
+                status.textContent = "Error checking entry file.";
+                status.className = "error";
+                currentEntryData = null;
+            }
+        }
+
+        // Decrypt the dynamically fetched JSON entry
+        async function handleDecryption() {
+            outputArea.innerHTML = '';
+            const password = pwInput.value;
+
+            if (!currentEntryData || !password) {
+                return;
+            }
+
+            try {
+                const salt = base64ToArrayBuffer(currentEntryData.salt);
+                const iv = base64ToArrayBuffer(currentEntryData.iv);
+                const ciphertext = base64ToArrayBuffer(currentEntryData.ciphertext);
+                
+                const key = await deriveKey(password, salt);
+                
+                const decryptedBuffer = await crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: iv },
+                    key,
+                    ciphertext
+                );
+                
+                const dec = new TextDecoder();
+                const plaintext = dec.decode(decryptedBuffer);
+                
+                // Cache password on successful decryption
+                cachedPassword = password;
+                
+                const dateDisplay = currentEntryData.date ? ` (Saved: ${currentEntryData.date})` : '';
+                
+                outputArea.innerHTML = `
+                    <div class="entry">
+                        <h3 class="entry-title">${dateInput.value}${dateDisplay}</h3>
+                        <div class="entry-content">${plaintext}</div>
+                    </div>
+                `;
+            } catch (e) {
+                outputArea.innerHTML = '<p class="error">Decryption failed. Incorrect password or corrupted file.</p>';
+                cachedPassword = ""; // Clear cache if verification fails
+            }
+        }
+
+        dateInput.addEventListener('change', checkEntry);
+        decryptBtn.addEventListener('click', handleDecryption);
+        pwInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') handleDecryption();
+        });
+    </script>
+</body>
+</html>
